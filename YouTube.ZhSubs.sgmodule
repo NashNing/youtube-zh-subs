@@ -1,0 +1,30 @@
+#!name = YouTube 中文字幕 (Shadowrocket)
+#!desc = iPad / iOS YouTube 视频字幕自动翻译为中文（支持纯中文或中英双语）
+#!version = 1.0.0
+#!arguments = TargetLang:"zh-Hans",AutoTranslate:true,AutoCC:true,DualSub:false,Position:"Reverse",LogLevel:"WARN"
+#!arguments-desc = TargetLang: 目标翻译语言代码\n    ├ zh-Hans: 简体中文（默认）\n    └ zh-Hant: 繁体中文\n\nAutoTranslate: 自动将非中文字幕翻译为目标语言\n    ├ true: 开启（默认）\n    └ false: 关闭（仅在播放器手动选择）\n\nAutoCC: 自动开启字幕\n    ├ true: 开启（默认）\n    └ false: 关闭\n\nDualSub: 双语字幕模式\n    ├ false: 纯中文字幕（默认，更省内存）\n    └ true: 中原双语字幕\n\nPosition: 双语字幕顺序（仅 DualSub=true 时生效）\n    ├ Reverse: 中文在上，原文在下（默认）\n    └ Forward: 原文在上，中文在下\n\nLogLevel: 日志等级（排错时改为 INFO 或 DEBUG）\n    └ OFF / ERROR / WARN / INFO / DEBUG
+
+[Rule]
+# 屏蔽 YouTube 域名的 QUIC (UDP 443)，强制 iPad YouTube App 回退到 TCP/HTTPS 以便 MitM 生效
+AND,((PROTOCOL,UDP),(DEST-PORT,443),(OR,((DOMAIN-SUFFIX,youtube.com),(DOMAIN-SUFFIX,googlevideo.com),(DOMAIN-SUFFIX,youtubei.googleapis.com)))),REJECT-NO-DROP
+
+[Script]
+# 请将下面 script-path 中的 <YOUR_GITHUB_USER>/<YOUR_REPO> 替换为你托管脚本的 GitHub 仓库地址
+# 若在 iPad 本地使用，也可改为 Shadowrocket 本地脚本文件名（例如 youtube-subs-request.js）
+
+YT.ZhSubs.Player.Request.JSON = type=http-request, pattern=^https?:\/\/(www|m)\.youtube\.com\/youtubei\/v1\/player(\?.+)?$, requires-body=1, timeout=10, script-path=https://raw.githubusercontent.com/<YOUR_GITHUB_USER>/<YOUR_REPO>/main/scripts/youtube-subs-request.js, argument=TargetLang="{{{TargetLang}}}"&AutoTranslate="{{{AutoTranslate}}}"&AutoCC="{{{AutoCC}}}"&DualSub="{{{DualSub}}}"&Position="{{{Position}}}"&LogLevel="{{{LogLevel}}}"
+
+YT.ZhSubs.Player.Response.JSON = type=http-response, pattern=^https?:\/\/(www|m)\.youtube\.com\/youtubei\/v1\/player(\?.+)?$, requires-body=1, timeout=10, script-path=https://raw.githubusercontent.com/<YOUR_GITHUB_USER>/<YOUR_REPO>/main/scripts/youtube-subs-response.js, argument=TargetLang="{{{TargetLang}}}"&AutoTranslate="{{{AutoTranslate}}}"&AutoCC="{{{AutoCC}}}"&DualSub="{{{DualSub}}}"&Position="{{{Position}}}"&LogLevel="{{{LogLevel}}}"
+
+YT.ZhSubs.Player.Request.Proto = type=http-request, pattern=^https?:\/\/youtubei\.googleapis\.com\/youtubei\/v1\/player(\?.+)?$, requires-body=1, binary-body-mode=1, timeout=10, script-path=https://raw.githubusercontent.com/<YOUR_GITHUB_USER>/<YOUR_REPO>/main/scripts/youtube-subs-request.js, argument=TargetLang="{{{TargetLang}}}"&AutoTranslate="{{{AutoTranslate}}}"&AutoCC="{{{AutoCC}}}"&DualSub="{{{DualSub}}}"&Position="{{{Position}}}"&LogLevel="{{{LogLevel}}}"
+
+YT.ZhSubs.Player.Response.Proto = type=http-response, pattern=^https?:\/\/youtubei\.googleapis\.com\/youtubei\/v1\/player(\?.+)?$, requires-body=1, binary-body-mode=1, timeout=10, script-path=https://raw.githubusercontent.com/<YOUR_GITHUB_USER>/<YOUR_REPO>/main/scripts/youtube-subs-response.js, argument=TargetLang="{{{TargetLang}}}"&AutoTranslate="{{{AutoTranslate}}}"&AutoCC="{{{AutoCC}}}"&DualSub="{{{DualSub}}}"&Position="{{{Position}}}"&LogLevel="{{{LogLevel}}}"
+
+YT.ZhSubs.GetWatch.Response.Proto = type=http-response, pattern=^https?:\/\/youtubei\.googleapis\.com\/youtubei\/v1\/get_watch(\?.+)?$, requires-body=1, binary-body-mode=1, timeout=10, script-path=https://raw.githubusercontent.com/<YOUR_GITHUB_USER>/<YOUR_REPO>/main/scripts/youtube-subs-response.js, argument=TargetLang="{{{TargetLang}}}"&AutoTranslate="{{{AutoTranslate}}}"&AutoCC="{{{AutoCC}}}"&DualSub="{{{DualSub}}}"&Position="{{{Position}}}"&LogLevel="{{{LogLevel}}}"
+
+YT.ZhSubs.TimedText.Request = type=http-request, pattern=^https?:\/\/(www|m)\.youtube\.com\/api\/timedtext(\?.+)?$, requires-body=0, timeout=10, script-path=https://raw.githubusercontent.com/<YOUR_GITHUB_USER>/<YOUR_REPO>/main/scripts/youtube-subs-request.js, argument=TargetLang="{{{TargetLang}}}"&AutoTranslate="{{{AutoTranslate}}}"&AutoCC="{{{AutoCC}}}"&DualSub="{{{DualSub}}}"&Position="{{{Position}}}"&LogLevel="{{{LogLevel}}}"
+
+YT.ZhSubs.TimedText.Composite = type=http-response, pattern=^https?:\/\/(www|m)\.youtube\.com\/api\/timedtext\?(.*)subtype=Dual, requires-body=1, timeout=10, script-path=https://raw.githubusercontent.com/<YOUR_GITHUB_USER>/<YOUR_REPO>/main/scripts/youtube-subs-composite.js, argument=TargetLang="{{{TargetLang}}}"&AutoTranslate="{{{AutoTranslate}}}"&AutoCC="{{{AutoCC}}}"&DualSub="{{{DualSub}}}"&Position="{{{Position}}}"&LogLevel="{{{LogLevel}}}"
+
+[MITM]
+hostname = %APPEND% www.youtube.com, m.youtube.com, youtubei.googleapis.com
