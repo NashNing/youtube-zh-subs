@@ -33,8 +33,8 @@
 
 	var LANG_CACHE_KEY = "@YTZhSubs.LangCache";
 	var LANG_CACHE_MAX = 20;
-	var COOKIE_CACHE_KEY = "@YTZhSubs.BrowserCookies";
-	var COOKIE_EXPIRES_KEY = "@YTZhSubs.BrowserCookiesExpires";
+	var COOKIE_CACHE_KEY = "@YTZhSubs.BrowserCookies.v2";
+	var COOKIE_EXPIRES_KEY = "@YTZhSubs.BrowserCookiesExpires.v2";
 	var BROWSER_UA =
 		"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 	var CORE_COOKIES = [
@@ -43,13 +43,7 @@
 		"VISITOR_PRIVACY_METADATA",
 		"__Secure-ROLLOUT_TOKEN",
 	];
-	var ACCEPTED_COOKIES = [
-		"__Secure-YNID",
-		"YSC",
-		"VISITOR_INFO1_LIVE",
-		"VISITOR_PRIVACY_METADATA",
-		"__Secure-ROLLOUT_TOKEN",
-	];
+	var ACCEPTED_COOKIES = CORE_COOKIES;
 	var DEFAULT_COOKIE_TTL_MS = 6 * 3600 * 1000;
 
 	function stripQuotes(str) {
@@ -389,12 +383,9 @@
 			}
 		}
 
-		if (coreCount < 2) {
-			Logger.warn("sw.js returned too few core cookies:", coreCount);
-			return { cookie: null, foundCount: foundCount, coreCount: coreCount, hasSetCookie: true };
-		}
 		if (coreCount < CORE_COOKIES.length) {
-			Logger.warn("sw.js returned partial core cookies:", coreCount + "/" + CORE_COOKIES.length);
+			Logger.warn("sw.js returned incomplete core cookies:", coreCount + "/" + CORE_COOKIES.length);
+			return { cookie: null, foundCount: foundCount, coreCount: coreCount, hasSetCookie: true };
 		}
 
 		var cookiePairs = [];
@@ -798,17 +789,28 @@
 				}
 				ensureBrowserHeaders($request.headers, function (newHeaders, headersChanged, diagInfo) {
 					var info = diagInfo || {};
+					var outHeaders = headersChanged && newHeaders ? newHeaders : $request.headers;
+					var ckRaw = getHeader(outHeaders, "cookie") || "";
+					var ckNames = [];
+					if (ckRaw) {
+						var ckParts = String(ckRaw).split(";");
+						for (var ci = 0; ci < ckParts.length; ci++) {
+							var cp = ckParts[ci].trim();
+							var ceq = cp.indexOf("=");
+							if (ceq > 0) ckNames.push(cp.slice(0, ceq));
+						}
+					}
+					var hdrKeys = outHeaders ? Object.keys(outHeaders).join(",") : "";
 					notifyDebug(
-						(lang || "?") + " -> " + tlang,
-						"origCookie=" + (info.origCookie || "?") +
-							" sw=" + (info.sw || "?") +
-							" hdrChanged=" + (headersChanged ? "yes" : "no") +
-							" uaKey=" + (info.uaKey || "?")
+						(lang || "?") + " -> " + tlang + " fmt=" + (url.get("fmt") || "-") + " kind=" + (url.get("kind") || "-"),
+						"sw=" + (info.sw || "?") +
+							" ck=" + (ckNames.length ? ckNames.join(",") : "none") +
+							" hdrs=" + hdrKeys
 					);
 					if (url.changed || headersChanged) {
 						finish({
 							url: url.toString(),
-							headers: headersChanged && newHeaders ? newHeaders : $request.headers,
+							headers: outHeaders,
 						});
 					} else {
 						finish({});
