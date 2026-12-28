@@ -556,29 +556,6 @@
 			.toLowerCase();
 		Logger.debug(url.hostname + url.pathname, contentType);
 
-		// 0. Diagnostic-only timedtext response inspector (active only in DEBUG mode)
-		if (url.pathname === "/api/timedtext") {
-			if (Settings.LogLevel === "DEBUG") {
-				var st = $response.status || $response.statusCode || "?";
-				var rawBody = $response.body;
-				var len = 0;
-				var preview = "";
-				if (typeof rawBody === "string") {
-					len = rawBody.length;
-					preview = rawBody.replace(/[\r\n\t]+/g, " ").replace(/[^\x20-\x7E\u4e00-\u9fff]/g, "").slice(0, 60);
-				} else if (rawBody && typeof rawBody.byteLength === "number") {
-					len = rawBody.byteLength;
-					preview = "[binary]";
-				}
-				notifyDebug(
-					"timedtext resp",
-					"status=" + st + " len=" + len + " ct=" + (contentType || "-") + (preview ? " " + preview : "")
-				);
-			}
-			finish({});
-			return;
-		}
-
 		// 1. JSON response (/youtubei/v1/player)
 		if (contentType === "application/json" || contentType === "text/json") {
 			if (url.pathname !== "/youtubei/v1/player" || typeof $response.body !== "string" || !$response.body) {
