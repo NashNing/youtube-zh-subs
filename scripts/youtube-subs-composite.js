@@ -36,14 +36,7 @@
 	var TOLERANCE_MS = 100;
 
 	function stripQuotes(str) {
-		if (str.length >= 2) {
-			var first = str.charAt(0);
-			var last = str.charAt(str.length - 1);
-			if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
-				return str.slice(1, -1);
-			}
-		}
-		return str;
+		return String(str || "").replace(/^[\s"']+|[\s"']+$/g, "");
 	}
 
 	function parseArgs(raw) {

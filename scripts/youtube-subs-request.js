@@ -53,14 +53,7 @@
 	var DEFAULT_COOKIE_TTL_MS = 6 * 3600 * 1000;
 
 	function stripQuotes(str) {
-		if (str.length >= 2) {
-			var first = str.charAt(0);
-			var last = str.charAt(str.length - 1);
-			if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
-				return str.slice(1, -1);
-			}
-		}
-		return str;
+		return String(str || "").replace(/^[\s"']+|[\s"']+$/g, "");
 	}
 
 	function parseBool(val, fallback) {
@@ -93,7 +86,9 @@
 			if (/^\{\{\{.*\}\}\}$/.test(val) || val === "") continue;
 			switch (key) {
 				case "TargetLang":
-					out.TargetLang = val;
+					if (/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(val)) {
+						out.TargetLang = val;
+					}
 					break;
 				case "AutoTranslate":
 					out.AutoTranslate = parseBool(val, DEFAULTS.AutoTranslate);
