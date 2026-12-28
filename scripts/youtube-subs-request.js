@@ -37,7 +37,14 @@
 	var COOKIE_EXPIRES_KEY = "@YTZhSubs.BrowserCookiesExpires";
 	var BROWSER_UA =
 		"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
-	var REQUIRED_COOKIES = [
+	var CORE_COOKIES = [
+		"YSC",
+		"VISITOR_INFO1_LIVE",
+		"VISITOR_PRIVACY_METADATA",
+		"__Secure-ROLLOUT_TOKEN",
+	];
+	var ACCEPTED_COOKIES = [
+		"__Secure-YNID",
 		"YSC",
 		"VISITOR_INFO1_LIVE",
 		"VISITOR_PRIVACY_METADATA",
@@ -143,6 +150,15 @@
 		info: function () { logAt(LOG_LEVELS.INFO, "INFO", arguments); },
 		debug: function () { logAt(LOG_LEVELS.DEBUG, "DEBUG", arguments); },
 	};
+
+	function notifyDebug(subtitle, body) {
+		if (Settings.LogLevel !== "DEBUG") return;
+		try {
+			if (typeof $notification !== "undefined" && $notification && typeof $notification.post === "function") {
+				$notification.post("YTZhSubs DEBUG", String(subtitle || ""), String(body || ""));
+			}
+		} catch (_) {}
+	}
 
 	// ======================== Safe $done ========================
 
@@ -310,14 +326,32 @@
 
 	// ======================== BrowserHeaders (sw.js Cookie) ========================
 
+	function collectSetCookieHeader(headers) {
+		if (!headers) return "";
+		var parts = [];
+		for (var k in headers) {
+			if (!Object.prototype.hasOwnProperty.call(headers, k)) continue;
+			if (k.toLowerCase() !== "set-cookie") continue;
+			var val = headers[k];
+			if (Array.isArray(val)) {
+				for (var i = 0; i < val.length; i++) {
+					if (val[i]) parts.push(String(val[i]));
+				}
+			} else if (val) {
+				parts.push(String(val));
+			}
+		}
+		return parts.join(", ");
+	}
+
 	function parseCookieHeader(headers) {
-		var setCookies = getHeader(headers, "set-cookie");
-		if (!setCookies) return null;
-		var combined = Array.isArray(setCookies) ? setCookies.join(", ") : String(setCookies);
+		var combined = collectSetCookieHeader(headers);
+		if (!combined) return { cookie: null, foundCount: 0, coreCount: 0, hasSetCookie: false };
 		// Split on comma only when followed by another cookie name=value pair
 		var entries = combined.split(/,(?=\s*[^=;,\s]+=)/);
 		var found = {};
 		var foundCount = 0;
+		var coreCount = 0;
 		var minExpires = Infinity;
 
 		for (var i = 0; i < entries.length; i++) {
@@ -330,16 +364,22 @@
 			var name = pair.slice(0, eq).trim();
 			var val = pair.slice(eq + 1);
 			if (!val) continue;
-			var isRequired = false;
-			for (var r = 0; r < REQUIRED_COOKIES.length; r++) {
-				if (REQUIRED_COOKIES[r] === name) {
-					isRequired = true;
+			var isAccepted = false;
+			for (var r = 0; r < ACCEPTED_COOKIES.length; r++) {
+				if (ACCEPTED_COOKIES[r] === name) {
+					isAccepted = true;
 					break;
 				}
 			}
-			if (!isRequired) continue;
+			if (!isAccepted) continue;
 			if (!Object.prototype.hasOwnProperty.call(found, name)) {
 				foundCount++;
+				for (var c = 0; c < CORE_COOKIES.length; c++) {
+					if (CORE_COOKIES[c] === name) {
+						coreCount++;
+						break;
+					}
+				}
 			}
 			found[name] = name + "=" + val;
 
@@ -354,17 +394,17 @@
 			}
 		}
 
-		if (foundCount < 2) {
-			Logger.warn("sw.js returned too few cookies:", foundCount);
-			return null;
+		if (coreCount < 2) {
+			Logger.warn("sw.js returned too few core cookies:", coreCount);
+			return { cookie: null, foundCount: foundCount, coreCount: coreCount, hasSetCookie: true };
 		}
-		if (foundCount < REQUIRED_COOKIES.length) {
-			Logger.warn("sw.js returned partial cookies:", foundCount + "/" + REQUIRED_COOKIES.length);
+		if (coreCount < CORE_COOKIES.length) {
+			Logger.warn("sw.js returned partial core cookies:", coreCount + "/" + CORE_COOKIES.length);
 		}
 
 		var cookiePairs = [];
-		for (var j = 0; j < REQUIRED_COOKIES.length; j++) {
-			var cname = REQUIRED_COOKIES[j];
+		for (var j = 0; j < ACCEPTED_COOKIES.length; j++) {
+			var cname = ACCEPTED_COOKIES[j];
 			if (Object.prototype.hasOwnProperty.call(found, cname)) {
 				cookiePairs.push(found[cname]);
 			}
@@ -378,6 +418,9 @@
 		return {
 			cookie: cookiePairs.join("; "),
 			expires: expires,
+			foundCount: foundCount,
+			coreCount: coreCount,
+			hasSetCookie: true,
 		};
 	}
 
@@ -397,45 +440,52 @@
 			$httpClient.get(req, function (err, resp) {
 				if (err) {
 					Logger.warn("Failed to fetch sw.js:", err);
-					cb(null);
+					cb(null, "err:" + String(err && err.message ? err.message : err).slice(0, 60));
 					return;
 				}
 				var status = resp && (resp.status || resp.statusCode);
-				if (status !== 200) {
+				if (Number(status) !== 200) {
 					Logger.warn("sw.js HTTP status:", status);
-					cb(null);
+					cb(null, "http:" + status);
 					return;
 				}
 				var parsed = parseCookieHeader(resp.headers);
-				if (parsed) {
+				if (parsed && parsed.cookie) {
 					try {
 						$persistentStore.write(parsed.cookie, COOKIE_CACHE_KEY);
 						$persistentStore.write(String(parsed.expires), COOKIE_EXPIRES_KEY);
 					} catch (e) {
 						Logger.warn("Failed to cache cookies:", e);
 					}
-					cb(parsed.cookie);
+					cb(parsed.cookie, "ok:" + parsed.foundCount);
+				} else if (parsed && !parsed.hasSetCookie) {
+					cb(null, "nocookie");
 				} else {
-					cb(null);
+					cb(null, "few:" + (parsed ? parsed.foundCount : 0));
 				}
 			});
 		} catch (e) {
 			Logger.warn("Exception fetching sw.js:", e);
-			cb(null);
+			cb(null, "err:" + String(e && e.message ? e.message : e).slice(0, 60));
 		}
 	}
 
 	function ensureBrowserHeaders(origHeaders, cb) {
+		var hasLowerUA = origHeaders && Object.prototype.hasOwnProperty.call(origHeaders, "user-agent");
+		var hasUpperUA = origHeaders && Object.prototype.hasOwnProperty.call(origHeaders, "User-Agent");
+		var uaKey = hasLowerUA && !hasUpperUA ? "user-agent" : "User-Agent";
+		var cookieKey = uaKey === "user-agent" ? "cookie" : "Cookie";
+
 		// Safari / Web already has Cookie header; keep it untouched
 		if (getHeader(origHeaders, "cookie")) {
 			Logger.debug("Existing Cookie header preserved");
-			cb(null, false);
+			cb(null, false, { origCookie: "yes", sw: "skip", uaKey: uaKey });
 			return;
 		}
 
-		var applyCookie = function (cookie) {
+		var applyCookie = function (cookie, diag) {
 			if (!cookie) {
-				cb(null, false);
+				cb(null, false, { origCookie: "no", sw: diag, uaKey: uaKey });
 				return;
 			}
 			var headers = {};
@@ -446,16 +496,9 @@
 					}
 				}
 			}
-			var hasLowerUA = Object.prototype.hasOwnProperty.call(headers, "user-agent");
-			var hasUpperUA = Object.prototype.hasOwnProperty.call(headers, "User-Agent");
-			if (hasLowerUA && !hasUpperUA) {
-				headers["cookie"] = cookie;
-				headers["user-agent"] = BROWSER_UA;
-			} else {
-				headers["Cookie"] = cookie;
-				headers["User-Agent"] = BROWSER_UA;
-			}
-			cb(headers, true);
+			headers[cookieKey] = cookie;
+			headers[uaKey] = BROWSER_UA;
+			cb(headers, true, { origCookie: "no", sw: diag, uaKey: uaKey });
 		};
 
 		var cachedCookie = null;
@@ -467,13 +510,13 @@
 
 		if (cachedCookie && isFinite(cachedExpires) && cachedExpires > Date.now()) {
 			Logger.debug("Using cached YouTube browser cookies");
-			applyCookie(cachedCookie);
+			applyCookie(cachedCookie, "cached");
 			return;
 		}
 
 		Logger.info("Fetching fresh YouTube browser cookies from sw.js");
-		fetchSwJsCookies(function (freshCookie) {
-			applyCookie(freshCookie);
+		fetchSwJsCookies(function (freshCookie, diag) {
+			applyCookie(freshCookie, diag);
 		});
 	}
 
@@ -758,18 +801,23 @@
 					url.set("subtype", "Dual");
 					Logger.info("DualSub enabled, added subtype=Dual");
 				}
-				ensureBrowserHeaders($request.headers, function (newHeaders, headersChanged) {
-					var res = {};
-					var anyChange = false;
-					if (url.changed) {
-						res.url = url.toString();
-						anyChange = true;
+				ensureBrowserHeaders($request.headers, function (newHeaders, headersChanged, diagInfo) {
+					var info = diagInfo || {};
+					notifyDebug(
+						(lang || "?") + " -> " + tlang,
+						"origCookie=" + (info.origCookie || "?") +
+							" sw=" + (info.sw || "?") +
+							" hdrChanged=" + (headersChanged ? "yes" : "no") +
+							" uaKey=" + (info.uaKey || "?")
+					);
+					if (url.changed || headersChanged) {
+						finish({
+							url: url.toString(),
+							headers: headersChanged && newHeaders ? newHeaders : $request.headers,
+						});
+					} else {
+						finish({});
 					}
-					if (headersChanged && newHeaders) {
-						res.headers = newHeaders;
-						anyChange = true;
-					}
-					finish(anyChange ? res : {});
 				});
 				return;
 			}
