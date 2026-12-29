@@ -35,11 +35,48 @@
 		DEBUG: 4,
 	};
 
-	var MAX_BATCH_CUES = 50;
-	var MAX_BATCH_CHARS = 3000;
-	var MAX_CONCURRENCY = 4;
+	var MAX_BATCH_CUES = 70;
+	var MAX_BATCH_CHARS = 4200;
+	var MAX_CONCURRENCY = 2;
 	var TRANSLATE_UA =
 		"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+	var GOOGLE_APP_UA =
+		"GoogleTranslate/6.29.59279 (iPhone; iOS 15.4; en; iPhone14,2)";
+
+	var ENDPOINTS = [
+		{
+			name: "clients5",
+			parser: "dict",
+			ua: TRANSLATE_UA,
+			buildUrl: function (tl) {
+				return "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=" + encodeURIComponent(tl);
+			},
+		},
+		{
+			name: "googleapis-t",
+			parser: "dict",
+			ua: TRANSLATE_UA,
+			buildUrl: function (tl) {
+				return "https://translate.googleapis.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=" + encodeURIComponent(tl);
+			},
+		},
+		{
+			name: "google-it",
+			parser: "dj",
+			ua: GOOGLE_APP_UA,
+			buildUrl: function (tl) {
+				return "https://translate.google.com/translate_a/single?client=it&dt=t&dj=1&sl=auto&tl=" + encodeURIComponent(tl);
+			},
+		},
+		{
+			name: "gtx",
+			parser: "gtx",
+			ua: TRANSLATE_UA,
+			buildUrl: function (tl) {
+				return "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=" + encodeURIComponent(tl) + "&dt=t";
+			},
+		},
+	];
 
 	function stripQuotes(str) {
 		return String(str || "").replace(/^[\s"']+|[\s"']+$/g, "");
@@ -436,65 +473,104 @@
 		return batches;
 	}
 
-	function translateBatch(batch, targetLang, cb) {
+	function parseTranslateResponse(raw, parserType) {
+		var parsed = JSON.parse(raw);
+		var full = "";
+		if (parserType === "dict") {
+			if (!Array.isArray(parsed) || parsed.length === 0) return null;
+			if (Array.isArray(parsed[0]) && typeof parsed[0][0] === "string") {
+				full = parsed[0][0];
+			} else if (typeof parsed[0] === "string") {
+				full = parsed[0];
+			} else {
+				return null;
+			}
+		} else if (parserType === "dj") {
+			if (!parsed || !Array.isArray(parsed.sentences)) return null;
+			for (var d = 0; d < parsed.sentences.length; d++) {
+				if (parsed.sentences[d] && typeof parsed.sentences[d].trans === "string") {
+					full += parsed.sentences[d].trans;
+				}
+			}
+		} else if (parserType === "gtx") {
+			if (!Array.isArray(parsed) || !Array.isArray(parsed[0])) return null;
+			var segs = parsed[0];
+			for (var s = 0; s < segs.length; s++) {
+				if (segs[s] && typeof segs[s][0] === "string") {
+					full += segs[s][0];
+				}
+			}
+		} else {
+			return null;
+		}
+		return full.split(/\r?\n/);
+	}
+
+	function translateBatch(batch, targetLang, startEpIdx, onEndpointWin, cb) {
 		var lines = [];
 		for (var i = 0; i < batch.length; i++) lines.push(batch[i].text);
+		var encodedBody = "q=" + encodeURIComponent(lines.join("\n"));
+		var tried = 0;
+		var lastErr = null;
 
-		var req = {
-			url:
-				"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=" +
-				encodeURIComponent(targetLang) +
-				"&dt=t",
-			headers: {
-				"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-				"User-Agent": TRANSLATE_UA,
-				Accept: "*/*",
-			},
-			body: "q=" + encodeURIComponent(lines.join("\n")),
-		};
+		function tryEndpoint(epIdx) {
+			if (tried >= ENDPOINTS.length) {
+				cb(false, null, lastErr || "all_failed", null);
+				return;
+			}
+			var ep = ENDPOINTS[epIdx];
+			tried++;
 
-		try {
-			$httpClient.post(req, function (err, resp, data) {
-				if (err) {
-					Logger.warn("Translate batch error:", err);
-					cb(false, null, "err:" + String(err && err.message ? err.message : err).slice(0, 40));
-					return;
-				}
-				var status = resp && (resp.status || resp.statusCode);
-				if (status && Number(status) !== 200) {
-					Logger.warn("Translate batch HTTP status:", status);
-					cb(false, null, "http:" + status);
-					return;
-				}
-				var raw = typeof data === "string" && data ? data : (resp && resp.body);
-				if (typeof raw !== "string" || !raw) {
-					cb(false, null, "empty");
-					return;
-				}
-				try {
-					var parsed = JSON.parse(raw);
-					if (!Array.isArray(parsed) || !Array.isArray(parsed[0])) {
-						cb(false, null, "badjson");
+			var req = {
+				url: ep.buildUrl(targetLang),
+				headers: {
+					"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+					"User-Agent": ep.ua,
+					Accept: "*/*",
+				},
+				body: encodedBody,
+			};
+
+			var nextEp = function (errTag) {
+				lastErr = ep.name + ":" + errTag;
+				Logger.warn("Endpoint failed, trying next:", lastErr);
+				tryEndpoint((epIdx + 1) % ENDPOINTS.length);
+			};
+
+			try {
+				$httpClient.post(req, function (err, resp, data) {
+					if (err) {
+						nextEp("err:" + String(err && err.message ? err.message : err).slice(0, 30));
 						return;
 					}
-					var full = "";
-					var segs = parsed[0];
-					for (var s = 0; s < segs.length; s++) {
-						if (segs[s] && typeof segs[s][0] === "string") {
-							full += segs[s][0];
-						}
+					var status = resp && (resp.status || resp.statusCode);
+					if (status && Number(status) !== 200) {
+						nextEp("http:" + status);
+						return;
 					}
-					var outLines = full.split(/\r?\n/);
-					cb(true, outLines, null);
-				} catch (e) {
-					Logger.warn("Translate JSON parse error:", e);
-					cb(false, null, "parse");
-				}
-			});
-		} catch (e) {
-			Logger.warn("Translate request exception:", e);
-			cb(false, null, "exc");
+					var raw = typeof data === "string" && data ? data : (resp && resp.body);
+					if (typeof raw !== "string" || !raw) {
+						nextEp("empty");
+						return;
+					}
+					try {
+						var outLines = parseTranslateResponse(raw, ep.parser);
+						if (!outLines) {
+							nextEp("badjson");
+							return;
+						}
+						if (onEndpointWin) onEndpointWin(epIdx, ep.name);
+						cb(true, outLines, null, ep.name);
+					} catch (_) {
+						nextEp("parse");
+					}
+				});
+			} catch (_) {
+				nextEp("exc");
+			}
 		}
+
+		tryEndpoint(startEpIdx);
 	}
 
 	function translateAll(cues, targetLang, doneCb) {
@@ -508,36 +584,47 @@
 		var okCount = 0;
 		var firstErr = null;
 		var active = 0;
+		var preferredEpIdx = 0;
+		var usedEndpoints = {};
 
 		function launch() {
 			while (active < MAX_CONCURRENCY && nextIdx < total) {
 				(function (bIdx) {
 					var batch = batches[bIdx];
 					active++;
-					translateBatch(batch, targetLang, function (ok, outLines, errInfo) {
-						active--;
-						completed++;
-						if (ok && outLines) {
-							okCount++;
-							for (var i = 0; i < batch.length; i++) {
-								var tLine = i < outLines.length ? String(outLines[i] || "").trim() : "";
-								results[batch[i].idx] = tLine || batch[i].text;
+					translateBatch(
+						batch,
+						targetLang,
+						preferredEpIdx,
+						function (winIdx, winName) {
+							preferredEpIdx = winIdx;
+							usedEndpoints[winName] = true;
+						},
+						function (ok, outLines, errInfo) {
+							active--;
+							completed++;
+							if (ok && outLines) {
+								okCount++;
+								for (var i = 0; i < batch.length; i++) {
+									var tLine = i < outLines.length ? String(outLines[i] || "").trim() : "";
+									results[batch[i].idx] = tLine || batch[i].text;
+								}
+							} else if (!firstErr && errInfo) {
+								firstErr = errInfo;
 							}
-						} else if (!firstErr && errInfo) {
-							firstErr = errInfo;
+							if (completed >= total) {
+								doneCb(results, okCount, total, firstErr, Object.keys(usedEndpoints).join(","));
+							} else {
+								launch();
+							}
 						}
-						if (completed >= total) {
-							doneCb(results, okCount, total, firstErr);
-						} else {
-							launch();
-						}
-					});
+					);
 				})(nextIdx++);
 			}
 		}
 
 		if (total === 0) {
-			doneCb(results, 0, 0, null);
+			doneCb(results, 0, 0, null, "");
 		} else {
 			launch();
 		}
@@ -589,7 +676,7 @@
 
 		var tl = mapGoogleTargetLang(Settings.TargetLang);
 		var startTime = Date.now();
-		translateAll(parsed.cues, tl, function (translated, okCount, totalBatches, firstErr) {
+		translateAll(parsed.cues, tl, function (translated, okCount, totalBatches, firstErr, epUsed) {
 			var elapsed = Date.now() - startTime;
 			try {
 				if (okCount === 0) {
@@ -603,10 +690,10 @@
 				}
 				var output = parsed.build(translated);
 				var sample = String(translated[0] || "").slice(0, 24);
-				Logger.info("Translated", parsed.cues.length, "cues in", elapsed + "ms");
+				Logger.info("Translated", parsed.cues.length, "cues via", epUsed, "in", elapsed + "ms");
 				notifyDebug(
 					"translate OK (" + format + ")",
-					"cues=" + parsed.cues.length + " b=" + okCount + "/" + totalBatches + " " + elapsed + "ms " + sample
+					"ep=" + (epUsed || "-") + " cues=" + parsed.cues.length + " b=" + okCount + "/" + totalBatches + " " + elapsed + "ms " + sample
 				);
 				finish({ body: output });
 			} catch (e) {
